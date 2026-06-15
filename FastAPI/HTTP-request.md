@@ -37,10 +37,15 @@
 Если бы HTTP-запрос был текстом, он выглядел бы примерно так:
       
       
-      {
-        "title": "Купить молоко",
-        "priority": "high"
-      }
+    POST /tasks HTTP/1.1
+    Host: my-api.com
+    Content-Type: application/json
+    User-Agent: Python-Client
+    
+    {
+      "title": "Купить молоко",
+      "priority": "high"
+    }
 ### Разбор:
 1. POST — Метод (хочу создать).
 2. /tasks — URL (в раздел задач).
