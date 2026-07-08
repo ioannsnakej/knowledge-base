@@ -160,3 +160,114 @@ async def create_something(session: SessionDep):
     
     return obj
 ```
+
+# Настройка Pydantic (from_attributes) и Финал
+Мы научились доставать данные из базы.  
+Но результат запроса SQLAlchemy — это Python-объект (экземпляр класса `TasksModel`).  
+А Pydantic по умолчанию ждет, что ему дадут Словарь (dict).
+
+Если вы просто вернете объект `TasksModel` в эндпоинте, Pydantic попытается прочитать его как словарь (`task["id"]`), не найдет там квадратных скобок и выдаст ошибку сервера.
+
+Нам нужно включить в Pydantic специальный режим: "Умей читать не только словари, но и обычные объекты через точку (`task.id`)".
+
+## Pydantic V2: ConfigDict
+В современной версии Pydantic (V2) это делается через настройку `model_config`. Параметр называется `from_attributes` (в старых версиях он назывался `orm_mode`).
+
+## Практика: Обновляем схемы
+Откройте файл `schemas/task.py`.
+Нам нужно добавить одну строчку импорта и одну строчку настройки в наш класс чтения (STask).
+```python
+from pydantic import BaseModel, ConfigDict # 1. Импортируем ConfigDict
+
+class STaskBase(BaseModel):
+    name: str
+    description: str | None = None
+    is_completed: bool = False # Добавили, так как в модели БД оно есть
+
+class STaskAdd(STaskBase):
+    pass
+
+class STask(STaskBase):
+    id: int
+    
+    # 2. Включаем поддержку ORM
+    model_config = ConfigDict(from_attributes=True)
+```
+                  
+### Что это дает?
+Теперь происходит магия автоматической конвертации:
+1. Вы в роутере делаете: `return task_from_db` (где `task_from_db` — это объект SQLAlchemy).
+2. FastAPI видит `response_model=STask`.
+3. Он передает объект в `STask`.
+4. Благодаря `from_attributes=True`, Pydantic понимает: "Ага, это объект. Значит, чтобы заполнить поле `id`, мне нужно взять `object.id`, а не `object['id']`".
+
+## Код
+```python
+from fastapi import APIRouter, Depends
+from typing import Annotated
+
+from sqlalchemy import select
+
+from database import SessionDep
+from models.tasks import TasksModel
+from schemas.task import STask, STaskAdd
+
+router = APIRouter(prefix="/tasks", tags=["Задачи"])
+
+@router.post("", response_model=STask)
+async def create_task(
+    task: STaskAdd,
+    session: SessionDep
+):
+    # 1. Превращаем Pydantic-схему в модель БД
+    # task.model_dump() вернет словарь {"name": "...", ...}
+    # ** - это распаковка словаря
+    new_task = TasksModel(**task.model_dump())
+    
+    # 2. Добавляем в сессию
+    session.add(new_task)
+    
+    # 3. Коммитим (сохраняем на диск)
+    await session.commit()
+    
+    # 4. Обновляем объект (получаем выданный ID)
+    await session.refresh(new_task)
+    
+    # 5. Возвращаем объект БД. Pydantic сам превратит его в JSON.
+    return new_task
+
+@router.get("")
+async def get_tasks(session: SessionDep):
+    # 1. Формируем запрос
+    query = select(TasksModel)
+    
+    # 2. Выполняем запрос
+    result = await session.execute(query)
+    
+    # 3. Получаем чистые объекты (scalars) и превращаем в список (all)
+    return result.scalars().all()
+```
+
+## Разбор частой ошибки: "missing argument 'id'"
+Если при создании задачи вы получаете ошибку:  
+`TypeError: __init__() missing 1 required positional argument: 'id'`
+
+Это означает, что ваша модель SQLAlchemy (`TasksModel`) "не знает", что поле `id` генерируется базой данных автоматически, и требует передать его из Python.
+
+### Как исправить?
+Загляните в файл `models/tasks.py`. Ваше поле `id` должно быть объявлено правильно.
+
+#### Вариант 1 (Стандартный):
+Убедитесь, что у вас стоит `primary_key=True`.
+```
+id: Mapped[int] = mapped_column(primary_key=True)
+```
+                  
+#### Вариант 2 (Если вы используете `MappedAsDataclass`):
+Если ваш класс наследуется от `MappedAsDataclass`, вам нужно явно запретить инициализацию `ID` в конструкторе, добавив `init=False`.
+```
+# Только для MappedAsDataclass!
+id: Mapped[int] = mapped_column(primary_key=True, init=False)
+```
+                  
+После этого перезапустите сервер, и ошибка исчезнет.
