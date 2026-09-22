@@ -86,6 +86,11 @@ CDN (Content Delivery Network) - сеть серверов по всему ми�
 Позволяет разгрузить основной сервер.
 
 Балансировщик, кеши, шардинг, CDN - это то, из чего складывается инфраструктура любого проекта.
+
+1. `Browser`->`API-gateway`->`Backend`->`DB`  
+   `Browser`<-`API-gateway`<-`Backend`<-`DB`
+2. `Browser`->`API-gateway`->`Backend`->`Redis`  
+   `Browser`<-`API-gateway`<-`Backend`<-`Redis`
 # Монолит и микросервисы
 
 |Критерий|Монолит|Микросервис|
