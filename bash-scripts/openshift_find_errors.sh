@@ -8,9 +8,11 @@ if [ ! -f "$ENV_FILE" ]; then
     exit 1
 fi
 
-# --- Запрос логина и пароля ---
+# Запрос логина, пароля и префикса, по которому искать namespace (лучше указывать полностью)
 read -p "Введите логин OpenShift: " USERNAME
 read -s -p "Введите пароль: " PASSWORD
+echo ""
+read -p "Введите префикс проекта (например, 8875): " PROJECT_ID
 echo ""
 
 # загрузка переменных из .env
@@ -18,7 +20,31 @@ set -a
 source "$ENV_FILE"
 set +a
 
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$APP_URL")
+# подключение к OpenShift
+if ! oc whoami &> /dev/null; then
+    echo "Подключаюсь к OpenShift"
+    oc login -u "$USERNAME" -p "$PASSWORD" --server="$OPENSHIFT_SERVER"
+    echo "Подключено: $(oc whoami)"
+fi
+
+# Ищем namespace, содержащий префикс проекта
+NAMESPACE=$(oc get projects --no-headers | awk '{print $1}' | grep -- "-${PROJECT_ID}-" | head -n 1)
+if [ -z "$NAMESPACE" ]; then
+    echo "❌ Namespace с префиксом $PROJECT_ID не найден"
+    exit 1
+fi
+
+echo "Найден namespace: $NAMESPACE"
+oc project "$NAMESPACE"
+
+# Поиск BASE_URL в ConfigMaps
+CM_NAME=$(oc get configmaps -n "$NAMESPACE" --no-headers | awk '{print $1}' | grep -i "envs" | head -n1)
+if [ -n "$CM_NAME" ]; then
+    BASE_URL=$(oc get configmap "$CM_NAME" -n "$NAMESPACE" -o jsonpath='{.data.BASE_URL}')
+fi
+
+# curl системы по BASE_URL
+HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE_URL")
 
 if [ "$HTTP_CODE" = "200" ]; then
     echo "✅ APP OK (HTTP $HTTP_CODE)"
@@ -27,26 +53,14 @@ else
     exit 1
 fi
 
-# подключение к OpenShift
-if ! oc whoami &> /dev/null; then
-    echo "Подключаюсь к OpenShift"
-    oc login -u "$USERNAME" -p "$PASSWORD" --server="$OPENSHIFT_SERVER"
-    echo "Подключено: ${oc whoami}"
-fi
-
-if [ "$(oc project -q)" != "${OPENSHIFT_NAMESPACE}" ]; then
-    echo 'Переключаюсь на namespace:'${OPENSHIFT_NAMESPACE}''
-    oc project "$OPENSHIFT_NAMESPACE"
-else
-    echo 'Мы в namespace:'${OPENSHIFT_NAMESPACE}''
-fi
 # Информация по подам
 echo "Вывожу pods:"
 oc get pods
-# Поиск подов по префиксу и ошибок внутри них
 
-PODS=$(oc get pods --no-headers | grep "^${POD_PREFIX}" | awk '{print $1}')
+# Получение имен подов
+PODS=$(oc get pods -o name)
 
+# Поиск ошибок
 ERRORS_FOUND=0
 for POD in $PODS; do
     echo "Проверяю логи пода: $POD"
