@@ -1,6 +1,10 @@
 #!/bin/bash
 ENV_FILE="$(dirname "$0")/.env"
-OUTPUT_FILE="errors_$(date +%Y%m%d_%H%M%S).log"
+LOG_DIR="$HOME/logs"
+OUTPUT_FILE="$LOG_DIR/errors_$(date +%Y%m%d_%H%M%S).log"
+mkdir -p "$LOG_DIR"
+# ротация логов
+find "$LOG_DIR" -name "errors_*.log" -mtime +3 -delete 2>/dev/null
 # проверка, что .env существует
 if [ ! -f "$ENV_FILE" ]; then
     echo "Ошибка: файл .env не найден."
@@ -12,7 +16,7 @@ fi
 read -p "Введите логин OpenShift: " USERNAME
 read -s -p "Введите пароль: " PASSWORD
 echo ""
-read -p "Введите префикс проекта (например, 8875): " PROJECT_ID
+read -p "Введите префикс проекта (например, 8875 или zsmk-8875-prod): " PROJECT_ID
 echo ""
 
 # загрузка переменных из .env
@@ -28,10 +32,22 @@ if ! oc whoami &> /dev/null; then
 fi
 
 # Ищем namespace, содержащий префикс проекта
-NAMESPACE=$(oc get projects --no-headers | awk '{print $1}' | grep -- "-${PROJECT_ID}-" | head -n 1)
-if [ -z "$NAMESPACE" ]; then
+MATCHES=$(oc get projects --no-headers | awk '{print $1}' | grep -- "${PROJECT_ID}")
+COUNT=$(echo "$MATCHES" | grep -c .)
+
+if [ "$COUNT" -eq 0 ]; then
     echo "❌ Namespace с префиксом $PROJECT_ID не найден"
     exit 1
+elif [ "$COUNT" -gt 1 ]; then
+    echo "Найдено несколько namespace:"
+    echo "$MATCHES" | nl
+    read -p "Выберите номер: " NS_NUM
+    NAMESPACE=$(echo "$MATCHES" | sed -n "${NS_NUM}p")
+    if [ -z "$NAMESPACE" ]; then
+        echo "❌ Неверный выбор"; exit 1
+    fi
+else
+    NAMESPACE="$MATCHES"
 fi
 
 echo "Найден namespace: $NAMESPACE"
@@ -41,16 +57,22 @@ oc project "$NAMESPACE"
 CM_NAME=$(oc get configmaps -n "$NAMESPACE" --no-headers | awk '{print $1}' | grep -i "envs" | head -n1)
 if [ -n "$CM_NAME" ]; then
     BASE_URL=$(oc get configmap "$CM_NAME" -n "$NAMESPACE" -o jsonpath='{.data.BASE_URL}')
-fi
+    # curl системы по BASE_URL
+    if [ -n "$BASE_URL" ]; then
+        HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 "$BASE_URL")
 
-# curl системы по BASE_URL
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE_URL")
-
-if [ "$HTTP_CODE" = "200" ]; then
-    echo "✅ APP OK (HTTP $HTTP_CODE)"
+        if [ "$HTTP_CODE" = "200" ]; then
+            echo "✅ APP OK (HTTP $HTTP_CODE)"
+        elif [ "$HTTP_CODE" = "000" ]; then
+                echo "Timeout"
+            else
+                echo "❌ APP DOWN (HTTP $HTTP_CODE)"
+            fi
+    else
+        echo "BASE_URL не найден в ConfigMap $CM_NAME"
+    fi
 else
-    echo "❌ APP DOWN (HTTP $HTTP_CODE)"
-    exit 1
+    echo "ConfigMap с 'envs' не найден — проверка HTTP пропущена"
 fi
 
 # Информация по подам
@@ -59,6 +81,20 @@ oc get pods
 
 # Получение имен подов
 PODS=$(oc get pods -o name)
+if [ -z "$PODS" ]; then
+    echo "В namespace нет подов"
+    exit 0
+fi
+
+# --- Снапшот подов в файл ---
+{
+    echo "=== SNAPSHOT $(date '+%Y-%m-%d %H:%M:%S') ==="
+    echo "Namespace: $NAMESPACE"
+    echo ""
+    echo "=== PODS ==="
+    oc get pods
+    echo ""
+} >> "$OUTPUT_FILE"
 
 # Поиск ошибок
 ERRORS_FOUND=0
