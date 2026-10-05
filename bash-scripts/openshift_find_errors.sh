@@ -117,16 +117,14 @@ for POD in $PODS; do
     fi
     echo ""
 done
+# Logout
+oc logout
 
 if [ "$ERRORS_FOUND" -eq 1 ]; then
     echo "❌ Обнаружены ошибки в логах."
     echo "Смотри лог-файл "$OUTPUT_FILE""
-    # Logout
-    oc logout
     exit 1
 else
     echo "✅ Все чисто, ERROR не найдены."
-    # Logout
-    oc logout
     exit 0
 fi
