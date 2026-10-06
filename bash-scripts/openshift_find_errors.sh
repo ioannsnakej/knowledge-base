@@ -3,6 +3,7 @@ ENV_FILE="$(dirname "$0")/.env"
 LOG_DIR="$HOME/logs"
 OUTPUT_FILE="$LOG_DIR/errors_$(date +%Y%m%d_%H%M%S).log"
 mkdir -p "$LOG_DIR"
+
 # ротация логов
 find "$LOG_DIR" -name "errors_*.log" -mtime +3 -delete 2>/dev/null
 # проверка, что .env существует
@@ -76,8 +77,14 @@ else
 fi
 
 # Информация по подам
-echo "Вывожу pods:"
+echo "Статусы подов:"
 oc get pods
+echo "Лимиты ресурсов"
+oc get pods -o custom-columns="POD:.metadata.name,\
+ CPU:.spec.containers[*].resources.limits.cpu,\
+ MEM:.spec.containers[*].resources.limits.memory"
+echo "Потребления ресурсов:"
+oc adm top pods
 
 # Получение имен подов
 PODS=$(oc get pods -o name)
@@ -93,6 +100,12 @@ fi
     echo ""
     echo "=== PODS ==="
     oc get pods
+    echo "=== Лимиты ресурсов ==="
+    oc get pods -o custom-columns="POD:.metadata.name,\
+     CPU:.spec.containers[*].resources.limits.cpu,\
+     MEM:.spec.containers[*].resources.limits.memory"
+    echo "=== Потребления ресурсов ==="
+    oc adm top pods
     echo ""
 } >> "$OUTPUT_FILE"
 
